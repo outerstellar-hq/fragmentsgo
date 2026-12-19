@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -48,6 +49,13 @@ type RepositoryOptions struct {
 	// front-matter field (default 0). Set it to math.MaxInt32 to list
 	// unordered fragments last, as the Java fragments library does.
 	MissingOrder int
+	// RankMissingOrder gives each fragment without an `order` field the
+	// index it holds in the full list (invisible fragments included)
+	// sorted by Order then Title, with unordered fragments placed last.
+	// This is what the Java fragments library does at startup, so an
+	// unordered fragment can land among the ordered ones (e.g. index 8
+	// sorts before order 51). It overrides MissingOrder; Ordered only.
+	RankMissingOrder bool
 	// TransformHTML, when set, rewrites each fragment's rendered HTML
 	// during Load, before the fragment is published to readers (e.g. URL
 	// normalization). Mutating Fragment.HTML after Load races with
@@ -136,6 +144,9 @@ func (r *fileSystemRepository) Load() error {
 			return err
 		}
 		fragments = append(fragments, fragment)
+	}
+	if r.options.Ordered && r.options.RankMissingOrder {
+		rankMissingOrder(fragments)
 	}
 	bySlug := map[string]*Fragment{}
 	byURL := map[string]*Fragment{}
@@ -320,6 +331,25 @@ func (r *fileSystemRepository) rewriteFrontMatter(slug string, mutate func(map[s
 		return fmt.Errorf("fragmentsgo: write %s: %w", path, err)
 	}
 	return r.Load()
+}
+
+// rankMissingOrder mirrors the Java fragments library: sort every
+// fragment by Order then Title with unordered ones last, then give each
+// unordered fragment its index in that list.
+func rankMissingOrder(fragments []*Fragment) {
+	ranked := make([]*Fragment, 0, len(fragments))
+	for _, fragment := range fragments {
+		if _, ok := fragment.Fields["order"]; !ok {
+			fragment.Order = math.MaxInt32
+		}
+		ranked = append(ranked, fragment)
+	}
+	SortOrdered(ranked)
+	for i, fragment := range ranked {
+		if _, ok := fragment.Fields["order"]; !ok {
+			fragment.Order = i
+		}
+	}
 }
 
 // SortDated orders dated fragments newest-first, title as tiebreaker.

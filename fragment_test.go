@@ -3,6 +3,7 @@ package fragmentsgo
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -337,6 +338,29 @@ func TestOrderedRepositoryReadsLeadingZeroOrdersAsDecimal(t *testing.T) {
 	}
 	if v, ok := repo.All()[0].Fields["order"].(int); !ok || v != 18 {
 		t.Fatalf("Fields[order] = %#v, want int 18", repo.All()[0].Fields["order"])
+	}
+}
+
+// The Java library gives an unordered fragment its index in the full
+// sorted list, invisible fragments included, so it can sort first.
+func TestRankMissingOrderMatchesJava(t *testing.T) {
+	dir := t.TempDir()
+	writeContent(t, dir, "a.md", "---\ntitle: A\norder: 51\n---\nbody\n")
+	writeContent(t, dir, "b.md", "---\ntitle: B\norder: 52\n---\nbody\n")
+	writeContent(t, dir, "y.md", "---\ntitle: Y\n---\nbody\n")
+	writeContent(t, dir, "z.md", "---\ntitle: Z\n---\nbody\n")
+	writeContent(t, dir, "h.md", "---\ntitle: H\norder: 1\nvisible: false\n---\nbody\n")
+	repo := NewFileSystemRepository(RepositoryOptions{Path: dir, Ordered: true, RankMissingOrder: true, Now: fixedNow})
+	if err := repo.Load(); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, fragment := range repo.All() {
+		got = append(got, fragment.Title+"="+strconv.Itoa(fragment.Order))
+	}
+	// Full list: H(1) A(51) B(52) Y Z -> Y=3, Z=4.
+	if strings.Join(got, ",") != "Y=3,Z=4,A=51,B=52" {
+		t.Fatalf("listing = %v, want Y=3,Z=4,A=51,B=52", got)
 	}
 }
 
