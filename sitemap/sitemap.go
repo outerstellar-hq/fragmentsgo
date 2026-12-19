@@ -4,6 +4,7 @@ package sitemap
 import (
 	"encoding/xml"
 	"strings"
+	"time"
 )
 
 // URLSet is the rendered sitemap document.
@@ -14,7 +15,8 @@ type URLSet struct {
 }
 
 type entry struct {
-	Loc string `xml:"loc"`
+	Loc     string `xml:"loc"`
+	LastMod string `xml:"lastmod,omitempty"`
 }
 
 // Builder assembles a sitemap.
@@ -30,14 +32,24 @@ func New(siteURL string) *Builder {
 
 // Add appends a path (or absolute URL) to the sitemap.
 func (b *Builder) Add(path string) *Builder {
-	if strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") {
-		b.set.URLs = append(b.set.URLs, entry{Loc: path})
-		return b
+	return b.AddWithLastMod(path, time.Time{})
+}
+
+// AddWithLastMod appends a path (or absolute URL) with its last
+// modification date (W3C date, YYYY-MM-DD); a zero time omits lastmod.
+func (b *Builder) AddWithLastMod(path string, lastMod time.Time) *Builder {
+	loc := path
+	if !strings.HasPrefix(path, "http://") && !strings.HasPrefix(path, "https://") {
+		if !strings.HasPrefix(path, "/") {
+			path = "/" + path
+		}
+		loc = b.siteURL + path
 	}
-	if !strings.HasPrefix(path, "/") {
-		path = "/" + path
+	e := entry{Loc: loc}
+	if !lastMod.IsZero() {
+		e.LastMod = lastMod.UTC().Format("2006-01-02")
 	}
-	b.set.URLs = append(b.set.URLs, entry{Loc: b.siteURL + path})
+	b.set.URLs = append(b.set.URLs, e)
 	return b
 }
 
