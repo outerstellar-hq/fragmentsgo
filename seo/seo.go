@@ -174,7 +174,12 @@ func (m Metadata) HeadTags(googleVerification, bingVerification string) string {
 	return builder.String()
 }
 
+// imageFor returns an absolute image URL: Open Graph and Twitter require
+// absolute URLs, so site-relative fragment images get the site prefix.
 func imageFor(site Site, fragmentImage string) string {
+	if strings.HasPrefix(fragmentImage, "/") && !strings.HasPrefix(fragmentImage, "//") {
+		return site.URL + fragmentImage
+	}
 	if fragmentImage != "" {
 		return fragmentImage
 	}
@@ -184,11 +189,14 @@ func imageFor(site Site, fragmentImage string) string {
 	return site.URL + "/logo.png"
 }
 
+// clamp shortens text to at most limit characters (runes, so multi-byte
+// letters such as "ü" are never cut in half).
 func clamp(text string, limit int) string {
-	if len(text) <= limit {
+	runes := []rune(text)
+	if len(runes) <= limit {
 		return text
 	}
-	return text[:limit-1] + "…"
+	return string(runes[:limit-1]) + "…"
 }
 
 func isoDate(t time.Time) string {

@@ -3,6 +3,7 @@ package fragmentsgo
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -302,5 +303,78 @@ func TestEverythingIncludesInvisibleStates(t *testing.T) {
 		if fragment.Slug != wantOrder[i] {
 			t.Fatalf("Everything()[%d] = %s, want %s", i, fragment.Slug, wantOrder[i])
 		}
+	}
+}
+
+// Leading-zero orders are decimal (Java fragments parity: Integer.parseInt),
+// not YAML 1.1 octal; quoted orders parse too, and a missing order takes
+// MissingOrder so unordered fragments can sort last.
+func TestOrderedRepositoryReadsLeadingZeroOrdersAsDecimal(t *testing.T) {
+	dir := t.TempDir()
+	for name, order := range map[string]string{
+		"a.md": "order: 021", // yaml.v3 alone: octal 17
+		"b.md": "order: 018", // yaml.v3 alone: float 18
+		"c.md": "order: 038",
+		"d.md": "order: 045", // yaml.v3 alone: octal 37
+		"e.md": `order: "040"`,
+		"f.md": "",
+	} {
+		writeContent(t, dir, name, "---\ntitle: "+strings.TrimSuffix(name, ".md")+"\n"+order+"\n---\nbody\n")
+	}
+	repo := NewFileSystemRepository(RepositoryOptions{Path: dir, Ordered: true, MissingOrder: 1 << 30, Now: fixedNow})
+	if err := repo.Load(); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	want := map[string]int{"a": 21, "b": 18, "c": 38, "d": 45, "e": 40, "f": 1 << 30}
+	for _, fragment := range repo.All() {
+		got = append(got, fragment.Title)
+		if fragment.Order != want[fragment.Title] {
+			t.Errorf("%s: Order = %d, want %d", fragment.Title, fragment.Order, want[fragment.Title])
+		}
+	}
+	if strings.Join(got, ",") != "b,a,c,e,d,f" {
+		t.Fatalf("listing order = %v, want b,a,c,e,d,f", got)
+	}
+	if v, ok := repo.All()[0].Fields["order"].(int); !ok || v != 18 {
+		t.Fatalf("Fields[order] = %#v, want int 18", repo.All()[0].Fields["order"])
+	}
+}
+
+// The Java library gives an unordered fragment its index in the full
+// sorted list, invisible fragments included, so it can sort first.
+func TestRankMissingOrderMatchesJava(t *testing.T) {
+	dir := t.TempDir()
+	writeContent(t, dir, "a.md", "---\ntitle: A\norder: 51\n---\nbody\n")
+	writeContent(t, dir, "b.md", "---\ntitle: B\norder: 52\n---\nbody\n")
+	writeContent(t, dir, "y.md", "---\ntitle: Y\n---\nbody\n")
+	writeContent(t, dir, "z.md", "---\ntitle: Z\n---\nbody\n")
+	writeContent(t, dir, "h.md", "---\ntitle: H\norder: 1\nvisible: false\n---\nbody\n")
+	repo := NewFileSystemRepository(RepositoryOptions{Path: dir, Ordered: true, RankMissingOrder: true, Now: fixedNow})
+	if err := repo.Load(); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, fragment := range repo.All() {
+		got = append(got, fragment.Title+"="+strconv.Itoa(fragment.Order))
+	}
+	// Full list: H(1) A(51) B(52) Y Z -> Y=3, Z=4.
+	if strings.Join(got, ",") != "Y=3,Z=4,A=51,B=52" {
+		t.Fatalf("listing = %v, want Y=3,Z=4,A=51,B=52", got)
+	}
+}
+
+func TestTransformHTMLRunsBeforePublish(t *testing.T) {
+	dir := t.TempDir()
+	writeContent(t, dir, "a.md", "---\ntitle: A\n---\n![x](\\images\\a.jpg)\n")
+	repo := NewFileSystemRepository(RepositoryOptions{Path: dir, Now: fixedNow, TransformHTML: func(html string) string {
+		return strings.ReplaceAll(html, "%5C", "/")
+	}})
+	if err := repo.Load(); err != nil {
+		t.Fatal(err)
+	}
+	got := string(repo.All()[0].HTML)
+	if strings.Contains(got, "%5C") || !strings.Contains(got, "/images/a.jpg") {
+		t.Fatalf("HTML not transformed: %s", got)
 	}
 }

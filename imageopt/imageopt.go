@@ -6,6 +6,7 @@ package imageopt
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"image"
 	"image/jpeg"
@@ -20,7 +21,14 @@ type Options struct {
 	MaxWidth int
 	// JPEGQuality is the re-encoding quality for JPEGs; 0 means 80.
 	JPEGQuality int
+	// MaxPixels rejects inputs whose header declares more pixels than
+	// this before any pixel data is decoded, so a small file cannot
+	// expand into gigabytes of memory; 0 means 50 megapixels.
+	MaxPixels int
 }
+
+// ErrTooManyPixels is returned for inputs above Options.MaxPixels.
+var ErrTooManyPixels = errors.New("imageopt: image dimensions exceed the pixel limit")
 
 // Result formats reported by Optimize.
 const (
@@ -44,6 +52,13 @@ func (o Options) maxWidth() int {
 	return o.MaxWidth
 }
 
+func (o Options) maxPixels() int {
+	if o.MaxPixels <= 0 {
+		return 50_000_000
+	}
+	return o.MaxPixels
+}
+
 func (o Options) jpegQuality() int {
 	if o.JPEGQuality <= 0 || o.JPEGQuality > 100 {
 		return 80
@@ -62,6 +77,13 @@ func Optimize(data []byte, options Options) (Result, error) {
 	kind := detect(data)
 	if kind == "" {
 		return Result{Data: data, Format: FormatOriginal}, nil
+	}
+	config, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return Result{Data: data, Format: FormatOriginal}, nil
+	}
+	if config.Width <= 0 || config.Height <= 0 || config.Width > options.maxPixels()/config.Height {
+		return Result{}, fmt.Errorf("%w: %dx%d", ErrTooManyPixels, config.Width, config.Height)
 	}
 	decoded, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {

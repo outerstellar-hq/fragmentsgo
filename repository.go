@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -42,6 +45,22 @@ type RepositoryOptions struct {
 	// Exclude drops files whose base name matches (checked case-blind
 	// against the full path), e.g. to keep self-referential entries out.
 	Exclude func(path string) bool
+	// MissingOrder is the Order given to fragments without an `order`
+	// front-matter field (default 0). Set it to math.MaxInt32 to list
+	// unordered fragments last, as the Java fragments library does.
+	MissingOrder int
+	// RankMissingOrder gives each fragment without an `order` field the
+	// index it holds in the full list (invisible fragments included)
+	// sorted by Order then Title, with unordered fragments placed last.
+	// This is what the Java fragments library does at startup, so an
+	// unordered fragment can land among the ordered ones (e.g. index 8
+	// sorts before order 51). It overrides MissingOrder; Ordered only.
+	RankMissingOrder bool
+	// TransformHTML, when set, rewrites each fragment's rendered HTML
+	// during Load, before the fragment is published to readers (e.g. URL
+	// normalization). Mutating Fragment.HTML after Load races with
+	// concurrent readers; this hook does not.
+	TransformHTML func(html string) string
 }
 
 // Repository provides access to a set of fragments.
@@ -126,6 +145,9 @@ func (r *fileSystemRepository) Load() error {
 		}
 		fragments = append(fragments, fragment)
 	}
+	if r.options.Ordered && r.options.RankMissingOrder {
+		rankMissingOrder(fragments)
+	}
 	bySlug := map[string]*Fragment{}
 	byURL := map[string]*Fragment{}
 	bySlugAll := map[string]*Fragment{}
@@ -169,6 +191,9 @@ func (r *fileSystemRepository) parseFile(path string, now time.Time) (*Fragment,
 	if err != nil {
 		return nil, fmt.Errorf("fragmentsgo: render %s: %w", path, err)
 	}
+	if r.options.TransformHTML != nil {
+		rendered = r.options.TransformHTML(rendered)
+	}
 	fragment := &Fragment{
 		Fields:     fields,
 		Template:   stringField(fields, "template"),
@@ -192,7 +217,10 @@ func (r *fileSystemRepository) parseFile(path string, now time.Time) (*Fragment,
 	if fragment.Preview == "" {
 		fragment.Preview = FirstParagraph(string(body))
 	}
-	fragment.Order = intField(fields, "order")
+	fragment.Order = r.options.MissingOrder
+	if _, ok := fields["order"]; ok {
+		fragment.Order = intField(fields, "order")
+	}
 	fragment.Status = resolveStatus(fields, now)
 	fragment.HTML = template.HTML(rendered)
 	fragment.BodyText = PlainText(rendered)
@@ -305,6 +333,25 @@ func (r *fileSystemRepository) rewriteFrontMatter(slug string, mutate func(map[s
 	return r.Load()
 }
 
+// rankMissingOrder mirrors the Java fragments library: sort every
+// fragment by Order then Title with unordered ones last, then give each
+// unordered fragment its index in that list.
+func rankMissingOrder(fragments []*Fragment) {
+	ranked := make([]*Fragment, 0, len(fragments))
+	for _, fragment := range fragments {
+		if _, ok := fragment.Fields["order"]; !ok {
+			fragment.Order = math.MaxInt32
+		}
+		ranked = append(ranked, fragment)
+	}
+	SortOrdered(ranked)
+	for i, fragment := range ranked {
+		if _, ok := fragment.Fields["order"]; !ok {
+			fragment.Order = i
+		}
+	}
+}
+
 // SortDated orders dated fragments newest-first, title as tiebreaker.
 func SortDated(fragments []*Fragment) {
 	sort.SliceStable(fragments, func(i, j int) bool {
@@ -342,14 +389,48 @@ func splitFrontMatter(data []byte) (map[string]any, []byte, error) {
 	front := rest[:end]
 	body := rest[end+len("\n---"):]
 	body = strings.TrimPrefix(body, "\n")
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(front), &doc); err != nil {
+		return nil, nil, err
+	}
+	decimalLeadingZeros(&doc)
 	var fields map[string]any
-	if err := yaml.Unmarshal([]byte(front), &fields); err != nil {
+	if err := doc.Decode(&fields); err != nil {
 		return nil, nil, err
 	}
 	if fields == nil {
 		fields = map[string]any{}
 	}
 	return fields, []byte(body), nil
+}
+
+// leadingZeroInt matches integers written with leading zeros ("021").
+var leadingZeroInt = regexp.MustCompile(`^[-+]?0[0-9]+$`)
+
+// decimalLeadingZeros rewrites integer scalars with leading zeros to their
+// decimal integer value. yaml.v3 reads "021" as octal (17) and "038" as the
+// float 38; YAML 1.2 and content authors mean the integers 21 and 38.
+func decimalLeadingZeros(node *yaml.Node) {
+	if node == nil {
+		return
+	}
+	tag := node.ShortTag()
+	if node.Kind == yaml.ScalarNode && node.Style == 0 && (tag == "!!int" || tag == "!!float") && leadingZeroInt.MatchString(node.Value) {
+		sign := ""
+		digits := node.Value
+		if digits[0] == '-' || digits[0] == '+' {
+			sign, digits = digits[:1], digits[1:]
+		}
+		digits = strings.TrimLeft(digits, "0")
+		if digits == "" {
+			digits = "0"
+		}
+		node.Value = sign + digits
+		node.Tag = "!!int"
+	}
+	for _, child := range node.Content {
+		decimalLeadingZeros(child)
+	}
 }
 
 func stringField(fields map[string]any, key string) string {
@@ -367,6 +448,12 @@ func intField(fields map[string]any, key string) int {
 		return int(value)
 	case float64:
 		return int(value)
+	case string:
+		n, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil {
+			return 0
+		}
+		return n
 	default:
 		return 0
 	}
