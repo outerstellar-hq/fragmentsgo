@@ -2,6 +2,9 @@ package imageopt
 
 import (
 	"bytes"
+	"encoding/binary"
+	"errors"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -115,5 +118,25 @@ func TestOptimizeWithinLimitUnchangedDimensions(t *testing.T) {
 	}
 	if result.Width != 800 || result.Height != 600 {
 		t.Fatalf("small image was resized: %dx%d", result.Width, result.Height)
+	}
+}
+
+// A tiny PNG whose header claims 100000x100000 pixels must be rejected
+// before decoding (decompression bomb), not allocate 40 GB.
+func TestOptimizeRejectsPixelBomb(t *testing.T) {
+	var buffer bytes.Buffer
+	if err := png.Encode(&buffer, image.NewGray(image.Rect(0, 0, 1, 1))); err != nil {
+		t.Fatal(err)
+	}
+	data := buffer.Bytes()
+	binary.BigEndian.PutUint32(data[16:20], 100000)
+	binary.BigEndian.PutUint32(data[20:24], 100000)
+	binary.BigEndian.PutUint32(data[29:33], crc32.ChecksumIEEE(data[12:29]))
+	_, err := Optimize(data, Options{})
+	if !errors.Is(err, ErrTooManyPixels) {
+		t.Fatalf("Optimize(bomb) err = %v, want ErrTooManyPixels", err)
+	}
+	if _, err := Optimize(encodeJPEG(t, gradient(40, 30), 90), Options{MaxPixels: 1000}); !errors.Is(err, ErrTooManyPixels) {
+		t.Fatalf("MaxPixels 1000 with 1200 px: err = %v, want ErrTooManyPixels", err)
 	}
 }
