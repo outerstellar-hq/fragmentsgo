@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -22,16 +23,21 @@ func waitFor(t *testing.T, timeout time.Duration, condition func() bool) bool {
 
 func TestWatchFiresOnChangeAndDebouncesBursts(t *testing.T) {
 	dir := t.TempDir()
-	changes := make(chan int, 8)
-	count := 0
+	changes := make(chan int32, 8)
+	var calls atomic.Int32 // written by the watcher goroutine
+	count := func() int32 { return calls.Load() }
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	Watch(ctx, []string{dir}, Options{Interval: 20 * time.Millisecond, Debounce: 60 * time.Millisecond},
-		func() { count++; changes <- count })
+	// The debounce is far longer than the 15 ms gaps between the burst's
+	// writes, so a slow CI scheduler cannot split one burst into several
+	// callbacks (a 60 ms debounce did: 3 callbacks on a busy runner).
+	const debounce = 400 * time.Millisecond
+	Watch(ctx, []string{dir}, Options{Interval: 20 * time.Millisecond, Debounce: debounce},
+		func() { changes <- calls.Add(1) })
 
 	// Quiet: no callback without changes.
-	if waitFor(t, 300*time.Millisecond, func() bool { return count > 0 }) {
+	if waitFor(t, 300*time.Millisecond, func() bool { return count() > 0 }) {
 		t.Fatal("callback fired without changes")
 	}
 
@@ -48,14 +54,14 @@ func TestWatchFiresOnChangeAndDebouncesBursts(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("no callback after changes")
 	}
-	if !waitFor(t, 2*time.Second, func() bool { return count >= 1 }) {
+	if !waitFor(t, 2*time.Second, func() bool { return count() >= 1 }) {
 		t.Fatal("callback state not visible")
 	}
 
 	// The callback fires once per settled burst, not per write.
-	time.Sleep(300 * time.Millisecond)
-	if count > 2 {
-		t.Fatalf("burst produced %d callbacks, want at most 2", count)
+	time.Sleep(debounce + 300*time.Millisecond)
+	if n := count(); n != 1 {
+		t.Fatalf("burst produced %d callbacks, want 1", n)
 	}
 
 	// Creating a nested file triggers as well.
@@ -74,19 +80,23 @@ func TestWatchFiresOnChangeAndDebouncesBursts(t *testing.T) {
 	}
 
 	// Non-Markdown files are ignored.
+	afterNested := count()
 	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(200 * time.Millisecond)
+	time.Sleep(debounce + 300*time.Millisecond)
+	if count() != afterNested {
+		t.Fatal("a non-Markdown file triggered a callback")
+	}
 
 	// Cancellation stops the watcher.
 	cancel()
-	baseline := count
+	baseline := count()
 	if err := os.WriteFile(filepath.Join(dir, "post.md"), []byte("---\ntitle: Post\n---\nfinal"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(200 * time.Millisecond)
-	if count != baseline {
+	time.Sleep(debounce + 300*time.Millisecond)
+	if count() != baseline {
 		t.Fatal("callback fired after cancellation")
 	}
 }
