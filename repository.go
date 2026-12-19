@@ -7,7 +7,9 @@ import (
 	"html/template"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -42,6 +44,10 @@ type RepositoryOptions struct {
 	// Exclude drops files whose base name matches (checked case-blind
 	// against the full path), e.g. to keep self-referential entries out.
 	Exclude func(path string) bool
+	// MissingOrder is the Order given to fragments without an `order`
+	// front-matter field (default 0). Set it to math.MaxInt32 to list
+	// unordered fragments last, as the Java fragments library does.
+	MissingOrder int
 }
 
 // Repository provides access to a set of fragments.
@@ -192,7 +198,10 @@ func (r *fileSystemRepository) parseFile(path string, now time.Time) (*Fragment,
 	if fragment.Preview == "" {
 		fragment.Preview = FirstParagraph(string(body))
 	}
-	fragment.Order = intField(fields, "order")
+	fragment.Order = r.options.MissingOrder
+	if _, ok := fields["order"]; ok {
+		fragment.Order = intField(fields, "order")
+	}
 	fragment.Status = resolveStatus(fields, now)
 	fragment.HTML = template.HTML(rendered)
 	fragment.BodyText = PlainText(rendered)
@@ -342,14 +351,48 @@ func splitFrontMatter(data []byte) (map[string]any, []byte, error) {
 	front := rest[:end]
 	body := rest[end+len("\n---"):]
 	body = strings.TrimPrefix(body, "\n")
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(front), &doc); err != nil {
+		return nil, nil, err
+	}
+	decimalLeadingZeros(&doc)
 	var fields map[string]any
-	if err := yaml.Unmarshal([]byte(front), &fields); err != nil {
+	if err := doc.Decode(&fields); err != nil {
 		return nil, nil, err
 	}
 	if fields == nil {
 		fields = map[string]any{}
 	}
 	return fields, []byte(body), nil
+}
+
+// leadingZeroInt matches integers written with leading zeros ("021").
+var leadingZeroInt = regexp.MustCompile(`^[-+]?0[0-9]+$`)
+
+// decimalLeadingZeros rewrites integer scalars with leading zeros to their
+// decimal integer value. yaml.v3 reads "021" as octal (17) and "038" as the
+// float 38; YAML 1.2 and content authors mean the integers 21 and 38.
+func decimalLeadingZeros(node *yaml.Node) {
+	if node == nil {
+		return
+	}
+	tag := node.ShortTag()
+	if node.Kind == yaml.ScalarNode && node.Style == 0 && (tag == "!!int" || tag == "!!float") && leadingZeroInt.MatchString(node.Value) {
+		sign := ""
+		digits := node.Value
+		if digits[0] == '-' || digits[0] == '+' {
+			sign, digits = digits[:1], digits[1:]
+		}
+		digits = strings.TrimLeft(digits, "0")
+		if digits == "" {
+			digits = "0"
+		}
+		node.Value = sign + digits
+		node.Tag = "!!int"
+	}
+	for _, child := range node.Content {
+		decimalLeadingZeros(child)
+	}
 }
 
 func stringField(fields map[string]any, key string) string {
@@ -367,6 +410,12 @@ func intField(fields map[string]any, key string) int {
 		return int(value)
 	case float64:
 		return int(value)
+	case string:
+		n, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil {
+			return 0
+		}
+		return n
 	default:
 		return 0
 	}

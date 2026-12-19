@@ -304,3 +304,38 @@ func TestEverythingIncludesInvisibleStates(t *testing.T) {
 		}
 	}
 }
+
+// Leading-zero orders are decimal (Java fragments parity: Integer.parseInt),
+// not YAML 1.1 octal; quoted orders parse too, and a missing order takes
+// MissingOrder so unordered fragments can sort last.
+func TestOrderedRepositoryReadsLeadingZeroOrdersAsDecimal(t *testing.T) {
+	dir := t.TempDir()
+	for name, order := range map[string]string{
+		"a.md": "order: 021", // yaml.v3 alone: octal 17
+		"b.md": "order: 018", // yaml.v3 alone: float 18
+		"c.md": "order: 038",
+		"d.md": "order: 045", // yaml.v3 alone: octal 37
+		"e.md": `order: "040"`,
+		"f.md": "",
+	} {
+		writeContent(t, dir, name, "---\ntitle: "+strings.TrimSuffix(name, ".md")+"\n"+order+"\n---\nbody\n")
+	}
+	repo := NewFileSystemRepository(RepositoryOptions{Path: dir, Ordered: true, MissingOrder: 1 << 30, Now: fixedNow})
+	if err := repo.Load(); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	want := map[string]int{"a": 21, "b": 18, "c": 38, "d": 45, "e": 40, "f": 1 << 30}
+	for _, fragment := range repo.All() {
+		got = append(got, fragment.Title)
+		if fragment.Order != want[fragment.Title] {
+			t.Errorf("%s: Order = %d, want %d", fragment.Title, fragment.Order, want[fragment.Title])
+		}
+	}
+	if strings.Join(got, ",") != "b,a,c,e,d,f" {
+		t.Fatalf("listing order = %v, want b,a,c,e,d,f", got)
+	}
+	if v, ok := repo.All()[0].Fields["order"].(int); !ok || v != 18 {
+		t.Fatalf("Fields[order] = %#v, want int 18", repo.All()[0].Fields["order"])
+	}
+}
