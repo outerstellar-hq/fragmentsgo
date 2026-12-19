@@ -339,3 +339,18 @@ func TestOrderedRepositoryReadsLeadingZeroOrdersAsDecimal(t *testing.T) {
 		t.Fatalf("Fields[order] = %#v, want int 18", repo.All()[0].Fields["order"])
 	}
 }
+
+func TestTransformHTMLRunsBeforePublish(t *testing.T) {
+	dir := t.TempDir()
+	writeContent(t, dir, "a.md", "---\ntitle: A\n---\n![x](\\images\\a.jpg)\n")
+	repo := NewFileSystemRepository(RepositoryOptions{Path: dir, Now: fixedNow, TransformHTML: func(html string) string {
+		return strings.ReplaceAll(html, "%5C", "/")
+	}})
+	if err := repo.Load(); err != nil {
+		t.Fatal(err)
+	}
+	got := string(repo.All()[0].HTML)
+	if strings.Contains(got, "%5C") || !strings.Contains(got, "/images/a.jpg") {
+		t.Fatalf("HTML not transformed: %s", got)
+	}
+}

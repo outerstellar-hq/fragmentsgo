@@ -48,6 +48,11 @@ type RepositoryOptions struct {
 	// front-matter field (default 0). Set it to math.MaxInt32 to list
 	// unordered fragments last, as the Java fragments library does.
 	MissingOrder int
+	// TransformHTML, when set, rewrites each fragment's rendered HTML
+	// during Load, before the fragment is published to readers (e.g. URL
+	// normalization). Mutating Fragment.HTML after Load races with
+	// concurrent readers; this hook does not.
+	TransformHTML func(html string) string
 }
 
 // Repository provides access to a set of fragments.
@@ -174,6 +179,9 @@ func (r *fileSystemRepository) parseFile(path string, now time.Time) (*Fragment,
 	rendered, err := r.parser.Render(body)
 	if err != nil {
 		return nil, fmt.Errorf("fragmentsgo: render %s: %w", path, err)
+	}
+	if r.options.TransformHTML != nil {
+		rendered = r.options.TransformHTML(rendered)
 	}
 	fragment := &Fragment{
 		Fields:     fields,
