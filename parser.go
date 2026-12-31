@@ -44,6 +44,11 @@ func NewMarkdownParser(profile SanitizerProfile) *MarkdownParser {
 		ugc.AllowAttrs("class").Matching(bluemonday.SpaceSeparatedTokens).OnElements("code", "span", "div", "a")
 		ugc.AllowAttrs("id").Matching(regexp.MustCompile(`^[\w-]+$`)).OnElements("h1", "h2", "h3", "h4", "h5", "h6")
 		ugc.AllowImages()
+		// AllowImages limits alt and title to its Paragraph pattern, which
+		// drops ordinary punctuation such as ?, : and & from a sentence and
+		// with it the whole attribute. Append a rule without a pattern so
+		// any text survives; the HTML writer escapes attribute values.
+		ugc.AllowAttrs("alt", "title").OnElements("img")
 		policy = ugc
 	}
 	return &MarkdownParser{
