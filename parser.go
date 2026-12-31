@@ -67,7 +67,38 @@ func (p *MarkdownParser) Render(source []byte) (string, error) {
 	if err := p.markdown.Convert(source, &rendered); err != nil {
 		return "", err
 	}
-	return p.sanitize.Sanitize(rendered.String()), nil
+	return p.sanitize.Sanitize(escapeURLWhitespace(rendered.String())), nil
+}
+
+var (
+	// urlAttrRe matches a quoted URL attribute in rendered HTML: href, src,
+	// cite or poster, single- or double-quoted.
+	urlAttrRe = regexp.MustCompile(`(?i)\b(href|src|cite|poster)\s*=\s*("[^"]*"|'[^']*')`)
+	// urlWhitespace encodes whitespace that makes a URL unparseable.
+	urlWhitespace = strings.NewReplacer(" ", "%20", "\t", "%09", "\n", "%0A", "\r", "%0D")
+)
+
+// escapeURLWhitespace percent-encodes whitespace inside quoted URL attributes
+// of raw HTML. Authors write <img src="/images/a b.jpg">; the sanitizer's URL
+// check drops any URL that contains whitespace, which leaves an image
+// without src (or removes a link). The encoded URL means the same to
+// browsers and servers and passes the check. Data URIs are left as they are.
+func escapeURLWhitespace(html string) string {
+	return urlAttrRe.ReplaceAllStringFunc(html, func(attr string) string {
+		q := strings.IndexAny(attr, `"'`)
+		if q < 0 {
+			return attr
+		}
+		quote := attr[q]
+		if len(attr) < q+2 || attr[len(attr)-1] != quote {
+			return attr
+		}
+		val := attr[q+1 : len(attr)-1]
+		if !strings.ContainsAny(val, " \t\n\r") || strings.HasPrefix(strings.ToLower(strings.TrimSpace(val)), "data:") {
+			return attr
+		}
+		return attr[:q+1] + urlWhitespace.Replace(val) + attr[q:]
+	})
 }
 
 var (
