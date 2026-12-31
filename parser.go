@@ -74,15 +74,18 @@ var (
 	// urlAttrRe matches a quoted URL attribute in rendered HTML: href, src,
 	// cite or poster, single- or double-quoted.
 	urlAttrRe = regexp.MustCompile(`(?i)\b(href|src|cite|poster)\s*=\s*("[^"]*"|'[^']*')`)
-	// urlWhitespace encodes whitespace that makes a URL unparseable.
-	urlWhitespace = strings.NewReplacer(" ", "%20", "\t", "%09", "\n", "%0A", "\r", "%0D")
+	// urlLineBreaks are removed from URLs, as every browser's URL parser
+	// does with ASCII tab and newline characters.
+	urlLineBreaks = strings.NewReplacer("\t", "", "\n", "", "\r", "")
 )
 
-// escapeURLWhitespace percent-encodes whitespace inside quoted URL attributes
-// of raw HTML. Authors write <img src="/images/a b.jpg">; the sanitizer's URL
-// check drops any URL that contains whitespace, which leaves an image
-// without src (or removes a link). The encoded URL means the same to
-// browsers and servers and passes the check. Data URIs are left as they are.
+// escapeURLWhitespace makes URLs in quoted attributes of raw HTML pass the
+// sanitizer's URL check. Authors write <img src="/images/a b.jpg">, and
+// content files carry file names broken across lines by the editor. The
+// check drops any URL containing whitespace, which leaves an image without
+// src (or removes a link). Spaces are percent-encoded as %20; tab and line
+// breaks are removed the way browsers remove them from a URL; leading and
+// trailing whitespace is trimmed. Data URIs are left as they are.
 func escapeURLWhitespace(html string) string {
 	return urlAttrRe.ReplaceAllStringFunc(html, func(attr string) string {
 		q := strings.IndexAny(attr, `"'`)
@@ -93,11 +96,15 @@ func escapeURLWhitespace(html string) string {
 		if len(attr) < q+2 || attr[len(attr)-1] != quote {
 			return attr
 		}
-		val := attr[q+1 : len(attr)-1]
-		if !strings.ContainsAny(val, " \t\n\r") || strings.HasPrefix(strings.ToLower(strings.TrimSpace(val)), "data:") {
+		raw := attr[q+1 : len(attr)-1]
+		if raw == "" || strings.HasPrefix(strings.ToLower(strings.TrimSpace(raw)), "data:") {
 			return attr
 		}
-		return attr[:q+1] + urlWhitespace.Replace(val) + attr[q:]
+		clean := urlLineBreaks.Replace(strings.TrimSpace(raw))
+		if clean == raw && !strings.Contains(clean, " ") {
+			return attr
+		}
+		return attr[:q+1] + strings.ReplaceAll(clean, " ", "%20") + attr[q:]
 	})
 }
 
