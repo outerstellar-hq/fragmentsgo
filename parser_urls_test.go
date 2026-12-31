@@ -17,7 +17,10 @@ func TestRenderKeepsURLsWithSpaces(t *testing.T) {
 		{"several spaces", `<img src="/images/a  b.jpg" alt="x">`, `<img src="/images/a%20%20b.jpg" alt="x">`},
 		{"single-quoted src", `<img src='/images/a b.jpg' alt="x">`, `/images/a%20b.jpg`},
 		{"link href", `<a href="/docs/a b.pdf">Plan</a>`, `href="/docs/a%20b.pdf"`},
-		{"tab and newline", "<img src=\"/images/a\tb\nc.jpg\" alt=\"x\">", `/images/a%09b%0Ac.jpg`},
+		{"tab and newline removed like browsers do", "<img src=\"/images/a\tb\nc.jpg\" alt=\"x\">", `src="/images/abc.jpg"`},
+		{"line break inside file name", "<img src=\"/images/redz\r\n_olympia.jpg\" alt=\"x\">", `src="/images/redz_olympia.jpg"`},
+		{"line break before closing quote", "<img src=\"/images/a.jpg\n\" alt=\"x\">", `src="/images/a.jpg"`},
+		{"surrounding spaces trimmed", `<img src=" /images/a b.jpg " alt="x">`, `src="/images/a%20b.jpg"`},
 		{"image with width attribute", `<img src="/images/a b.jpg" alt="x" width=80%/>`, `src="/images/a%20b.jpg"`},
 	}
 	for _, c := range cases {
